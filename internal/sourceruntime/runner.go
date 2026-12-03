@@ -15,6 +15,7 @@ import (
 
 	"github.com/nagare-project/Nagare_Source/internal/btcrawler"
 	"github.com/nagare-project/Nagare_Source/internal/btindex"
+	"github.com/nagare-project/Nagare_Source/internal/mikanidmap"
 	"github.com/nagare-project/Nagare_Source/internal/webresolver"
 )
 
@@ -24,6 +25,8 @@ type RunnerOptions struct {
 	Browser        *webresolver.Runtime
 	// Now 是发布缓存的时钟，测试注入；缺省 time.Now。
 	Now func() time.Time
+	// MikanLookup 解析 AniList/Bangumi ID → Mikan 番剧页 ID，测试注入；缺省 mikanidmap.Lookup。
+	MikanLookup func(anilistID int32, bgmID *int32) []int32
 }
 
 type SpecRunner struct {
@@ -35,6 +38,7 @@ type SpecRunner struct {
 	rate           rateGate
 	releaseCache   *releaseCache
 	now            func() time.Time
+	mikanLookup    func(anilistID int32, bgmID *int32) []int32
 }
 
 type rateGate struct {
@@ -59,10 +63,13 @@ func NewSpecRunner(source map[string]any, options RunnerOptions) *SpecRunner {
 	if options.Now == nil {
 		options.Now = time.Now
 	}
+	if options.MikanLookup == nil {
+		options.MikanLookup = mikanidmap.Lookup
+	}
 	return &SpecRunner{
 		source: source, fetcher: options.Fetcher, fixtureFetcher: options.FixtureFetcher,
 		browser: options.Browser, semaphore: make(chan struct{}, concurrency), rate: rateGate{interval: interval},
-		releaseCache: newReleaseCache(releaseCacheLimit), now: options.Now,
+		releaseCache: newReleaseCache(releaseCacheLimit), now: options.Now, mikanLookup: options.MikanLookup,
 	}
 }
 

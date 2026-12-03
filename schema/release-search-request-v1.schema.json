@@ -21,7 +21,7 @@
       ],
       "properties": {
         "ids": {
-          "description": "可选的作品标识，仅供关联与诊断，不参与搜索。",
+          "description": "可选的作品标识（如 anilist、bgm），用于按 ID 直抓受支持来源（如 Mikan 番剧页 RSS）以及关联与诊断。",
           "type": "object",
           "propertyNames": {
             "pattern": "^[a-z][a-z0-9_-]*$"

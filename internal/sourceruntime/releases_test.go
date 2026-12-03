@@ -169,7 +169,7 @@ func TestReleasesReturnsEveryEpisodeWithoutMatchingFilters(t *testing.T) {
 		releaseItem(hash("2"), "[Group] Example Show [01v2][1080p]", -1, ""),
 		releaseItem(hash("3"), "[Group] Example Show - 07 [1080p]", -1, ""),
 	)}}
-	outcome := newReleaseRunner(releaseSource(), fetcher, nil).Releases(context.Background(), []string{"Example Show"})
+	outcome := newReleaseRunner(releaseSource(), fetcher, nil).Releases(context.Background(), []string{"Example Show", "别名写法"})
 	if outcome.Err != nil || len(outcome.Releases) != 3 {
 		t.Fatalf("no release may be filtered: err=%v releases=%+v", outcome.Err, outcome.Releases)
 	}
@@ -187,13 +187,13 @@ func TestReleasesReturnsEveryEpisodeWithoutMatchingFilters(t *testing.T) {
 
 func TestReleasesDedupesPreferringSeedersAndSortsDeterministically(t *testing.T) {
 	fetcher := &releaseFetcher{bodies: map[string]string{
-		"A": releaseBody(
+		"Show": releaseBody(
 			releaseItem(hash("1"), "[G] Show - 01 (no seeders here)", -1, ""),
 			releaseItem(hash("2"), "[G] Show - 02", 3, "2026-01-01T00:00:00Z"),
 			releaseItem(hash("5"), "[G] Show - 05 first", 2, ""),
 			releaseItem(hash("6"), "[G] Show - 06 b", -1, "2026-03-01T00:00:00Z"),
 		),
-		"B": releaseBody(
+		"Show S2": releaseBody(
 			releaseItem(hash("1"), "[G] Show - 01 (seeded copy)", 10, ""),
 			releaseItem(hash("3"), "[G] Show - 03", -1, "2026-02-01T00:00:00Z"),
 			releaseItem(hash("4"), "[G] Show - 04", -1, ""),
@@ -201,7 +201,7 @@ func TestReleasesDedupesPreferringSeedersAndSortsDeterministically(t *testing.T)
 			releaseItem(hash("7"), "[G] Show - 06 a", -1, "2026-03-01T00:00:00Z"),
 		),
 	}}
-	outcome := newReleaseRunner(releaseSource(), fetcher, nil).Releases(context.Background(), []string{"A", "B"})
+	outcome := newReleaseRunner(releaseSource(), fetcher, nil).Releases(context.Background(), []string{"Show", "Show S2"})
 	if outcome.Err != nil {
 		t.Fatal(outcome.Err)
 	}
@@ -228,14 +228,14 @@ func TestReleasesKeepsPartialResultsWhenDeadlineHits(t *testing.T) {
 	object(source["limits"])["timeout_ms"] = 150
 	fetcher := &releaseFetcher{
 		bodies: map[string]string{
-			"fast": releaseBody(releaseItem(hash("a"), "[G] Show - 01", 1, "")),
-			"slow": releaseBody(releaseItem(hash("b"), "[G] Show - 02", 1, "")),
+			"Show":    releaseBody(releaseItem(hash("a"), "[G] Show - 01", 1, "")),
+			"Show S2": releaseBody(releaseItem(hash("b"), "[G] Show - 02", 1, "")),
 		},
-		delays: map[string]time.Duration{"slow": 5 * time.Second},
+		delays: map[string]time.Duration{"Show S2": 5 * time.Second},
 	}
 	runner := newReleaseRunner(source, fetcher, nil)
 	started := time.Now()
-	outcome := runner.Releases(context.Background(), []string{"fast", "slow"})
+	outcome := runner.Releases(context.Background(), []string{"Show", "Show S2"})
 	if elapsed := time.Since(started); elapsed > time.Second {
 		t.Fatalf("source deadline was not enforced: %s", elapsed)
 	}
@@ -246,7 +246,7 @@ func TestReleasesKeepsPartialResultsWhenDeadlineHits(t *testing.T) {
 		t.Fatalf("partial result must report search_timeout: err=%v cached=%v", outcome.Err, outcome.Cached)
 	}
 	before := fetcher.requestCount()
-	runner.Releases(context.Background(), []string{"fast", "slow"})
+	runner.Releases(context.Background(), []string{"Show", "Show S2"})
 	if fetcher.requestCount() == before {
 		t.Fatal("a partial result was served from the cache")
 	}
@@ -307,15 +307,15 @@ func TestReleasesCachesZeroResultsForFiveMinutes(t *testing.T) {
 
 func TestReleasesDoesNotCacheFailures(t *testing.T) {
 	fetcher := &releaseFetcher{
-		bodies:   map[string]string{"ok": releaseBody(releaseItem(hash("1"), "[G] Show - 01", 1, ""))},
-		failures: map[string]error{"broken": errors.New("connection reset by peer")},
+		bodies:   map[string]string{"Show": releaseBody(releaseItem(hash("1"), "[G] Show - 01", 1, ""))},
+		failures: map[string]error{"Show Broken": errors.New("connection reset by peer")},
 	}
 	runner := newReleaseRunner(releaseSource(), fetcher, nil)
-	outcome := runner.Releases(context.Background(), []string{"ok", "broken"})
+	outcome := runner.Releases(context.Background(), []string{"Show", "Show Broken"})
 	if len(outcome.Releases) != 1 || errorCategory(outcome.Err) != "search_failed" {
 		t.Fatalf("one failed title must keep the other's releases and report search_failed: %+v", outcome)
 	}
-	again := runner.Releases(context.Background(), []string{"ok", "broken"})
+	again := runner.Releases(context.Background(), []string{"Show", "Show Broken"})
 	if again.Cached || fetcher.requestCount() != 4 {
 		t.Fatalf("a result with failed requests was cached: %+v requests=%d", again, fetcher.requestCount())
 	}
@@ -480,5 +480,195 @@ func TestReleaseCacheReturnsIsolatedCopies(t *testing.T) {
 	}
 	if releaseCacheKey("s", []string{"a\x00b"}) == releaseCacheKey("s", []string{"a", "b"}) {
 		t.Fatal("titles containing the separator collide with a different title set")
+	}
+	if releaseMikanCacheKey("mikan", []int32{3977, 228}) != releaseMikanCacheKey("mikan", []int32{228, 3977}) {
+		t.Fatal("mikan cache key must be order-independent")
+	}
+	if releaseMikanCacheKey("mikan", []int32{3141}) == releaseCacheKey("mikan", []string{"3141"}) {
+		t.Fatal("mikan cache key must not collide with keyword cache key")
+	}
+}
+
+func TestReleasesFiltersUnrelatedKeywordHits(t *testing.T) {
+	fetcher := &releaseFetcher{bodies: map[string]string{
+		"Re:ゼロから始める異世界生活 4th season": releaseBody(
+			releaseItem(hash("1"), "[LoliHouse] Re:ゼロから始める異世界生活 - 01 [1080p]", 10, ""),
+			releaseItem(hash("2"), "[国漫] 一念永恒 第4季 - 12 [1080p]", 50, ""),
+			releaseItem(hash("3"), "[SubsPlease] Boku no Hero Academia 4th Season - 05 (1080p)", 80, ""),
+		),
+	}}
+	outcome := newReleaseRunner(releaseSource(), fetcher, nil).Releases(context.Background(), []string{
+		"Re:ゼロから始める異世界生活 4th season",
+		"Re：从零开始的异世界生活 第四季 丧失篇",
+	})
+	if outcome.Err != nil {
+		t.Fatal(outcome.Err)
+	}
+	if len(outcome.Releases) != 1 || outcome.Releases[0].Transport.InfoHash != hash("1") {
+		t.Fatalf("unrelated 4th season hits should be filtered out, got %+v", outcome.Releases)
+	}
+}
+
+type urlMapFetcher struct {
+	mu       sync.Mutex
+	bodies   map[string]string
+	requests []string
+}
+
+func (fetcher *urlMapFetcher) Fetch(_ context.Context, request btcrawler.Request) (btcrawler.Response, error) {
+	fetcher.mu.Lock()
+	fetcher.requests = append(fetcher.requests, request.URL)
+	body := fetcher.bodies[request.URL]
+	fetcher.mu.Unlock()
+	if body == "" {
+		body = `<?xml version="1.0"?><rss version="2.0" xmlns:mikan="https://mikanani.me/0.1/"><channel></channel></rss>`
+	}
+	return btcrawler.Response{URL: request.URL, Body: []byte(body)}, nil
+}
+
+func mikanTestSource() map[string]any {
+	return map[string]any{
+		"schema": "nagare-source/v1", "id": "mikan", "name": "Mikan Project", "kind": "bt", "tier": 3, "enabled": true,
+		"origin": map[string]any{"version": "1"},
+		"search": map[string]any{
+			"response":   "xml",
+			"namespaces": map[string]any{"mikan": "https://mikanani.me/0.1/"},
+			"request": map[string]any{
+				"method":        "GET",
+				"url":           "https://mikanani.me/RSS/Search?searchstr={{title}}",
+				"allowed_hosts": []any{"mikanani.me"},
+			},
+			"items": map[string]any{"type": "xpath", "expression": "/rss/channel/item"},
+			"fields": map[string]any{
+				"title": map[string]any{"type": "xpath", "expression": "./title/text()"},
+				"magnet": map[string]any{
+					"type":       "xpath",
+					"expression": "./link/text()",
+					"transforms": []any{
+						map[string]any{"type": "regex", "pattern": "[0-9a-fA-F]{40}"},
+						map[string]any{"type": "magnet", "display_name_from": "title"},
+					},
+				},
+				"fansub": map[string]any{"type": "field", "expression": "title", "required": false, "transforms": []any{"parse_fansub"}},
+			},
+		},
+		"limits": map[string]any{"concurrency": 3, "requests_per_minute": 60000, "timeout_ms": 2000, "max_response_bytes": 65536},
+	}
+}
+
+func mikanFeedXML(items ...[2]string) string {
+	var b strings.Builder
+	b.WriteString(`<?xml version="1.0"?><rss version="2.0" xmlns:mikan="https://mikanani.me/0.1/"><channel>`)
+	for _, it := range items {
+		b.WriteString(`<item><title>`)
+		b.WriteString(it[0])
+		b.WriteString(`</title><link>https://mikanani.me/Home/Episode/`)
+		b.WriteString(it[1])
+		b.WriteString(`</link></item>`)
+	}
+	b.WriteString(`</channel></rss>`)
+	return b.String()
+}
+
+func TestReleasesMikanUsesPerBangumiFeedsForSplitShowAndSkipsRelevanceFilter(t *testing.T) {
+	clock := &fakeClock{now: time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC)}
+	fetcher := &urlMapFetcher{bodies: map[string]string{
+		"https://mikanani.me/RSS/Bangumi?bangumiId=3601": mikanFeedXML(
+			[2]string{"【百冬练习组】丧失篇 - 01", hash("1")},
+			[2]string{"[ANi] 共享条目 - 02", hash("2")},
+		),
+		"https://mikanani.me/RSS/Bangumi?bangumiId=3602": mikanFeedXML(
+			[2]string{"[ANi] 共享条目 - 02", hash("2")},
+			[2]string{"[绿茶字幕组] 夺还篇 - 09", hash("3")},
+		),
+	}}
+	runner := NewSpecRunner(mikanTestSource(), RunnerOptions{
+		Fetcher: fetcher,
+		Now:     clock.Now,
+		MikanLookup: func(anilistID int32, _ *int32) []int32 {
+			if anilistID == 189046 {
+				// 故意塞超过 maxMikanPages=4 的页数与重复 ID，验证去重和上限
+				return []int32{3601, 3601, 3602, 3603, 3604, 3605}
+			}
+			return nil
+		},
+	})
+	outcome := runner.ReleasesForSubject(context.Background(), ReleaseSubject{
+		IDs:    map[string]string{"anilist": "189046"},
+		Titles: []string{"Re:从零开始的异世界生活 第四季"},
+	})
+	if outcome.Err != nil {
+		t.Fatal(outcome.Err)
+	}
+	// 3 条全部保留（含不包含核心剧名的「丧失篇」「夺还篇」别名，证明按 bangumiId 跳过关键词相关性过滤）
+	if len(outcome.Releases) != 3 {
+		t.Fatalf("want 3 deduped releases from split Mikan pages, got %+v", outcome.Releases)
+	}
+	// 最多抓 4 页，且没有发出任何 /RSS/Search 请求
+	if len(fetcher.requests) != 4 {
+		t.Fatalf("want 4 Mikan bangumi requests (capped at maxMikanPages), got %v", fetcher.requests)
+	}
+	for _, u := range fetcher.requests {
+		if !strings.HasPrefix(u, "https://mikanani.me/RSS/Bangumi?bangumiId=") {
+			t.Fatalf("unexpected non-bangumi request: %s", u)
+		}
+	}
+	// 换不同标题顺序/写法仍命中同一份 Mikan 番剧页缓存
+	cached := runner.ReleasesForSubject(context.Background(), ReleaseSubject{
+		IDs:    map[string]string{"anilist": "189046"},
+		Titles: []string{"Re:Zero S4"},
+	})
+	if !cached.Cached || len(cached.Releases) != 3 || len(fetcher.requests) != 4 {
+		t.Fatalf("expected Mikan page cache hit: cached=%v len=%d reqs=%d", cached.Cached, len(cached.Releases), len(fetcher.requests))
+	}
+}
+
+func TestReleasesMikanFallsBackToKeywordSearchWhenUnmapped(t *testing.T) {
+	fetcher := &urlMapFetcher{bodies: map[string]string{
+		"https://mikanani.me/RSS/Search?searchstr=Unmapped+Show": mikanFeedXML(
+			[2]string{"[SubsPlease] Unmapped Show - 01", hash("a")},
+			[2]string{"[Other] Completely Different Anime - 01", hash("b")},
+		),
+	}}
+	runner := NewSpecRunner(mikanTestSource(), RunnerOptions{
+		Fetcher:     fetcher,
+		MikanLookup: func(int32, *int32) []int32 { return nil },
+	})
+	outcome := runner.ReleasesForSubject(context.Background(), ReleaseSubject{
+		IDs:    map[string]string{"anilist": "9999999"},
+		Titles: []string{"Unmapped Show"},
+	})
+	if outcome.Err != nil {
+		t.Fatal(outcome.Err)
+	}
+	if len(fetcher.requests) != 1 || fetcher.requests[0] != "https://mikanani.me/RSS/Search?searchstr=Unmapped+Show" {
+		t.Fatalf("expected keyword search fallback, got %v", fetcher.requests)
+	}
+	// 回落关键词搜索时应启用相关性过滤，去掉无关条目
+	if len(outcome.Releases) != 1 || outcome.Releases[0].Transport.InfoHash != hash("a") {
+		t.Fatalf("keyword fallback must apply relevance filter, got %+v", outcome.Releases)
+	}
+}
+
+func TestReleasesMikanSupportsBgmIDWithoutAnilistID(t *testing.T) {
+	fetcher := &urlMapFetcher{bodies: map[string]string{
+		"https://mikanani.me/RSS/Bangumi?bangumiId=3141": mikanFeedXML(
+			[2]string{"[北宇治字幕组] 葬送的芙莉莲 - 01", hash("c")},
+		),
+	}}
+	// 使用默认内置 mikanidmap.Lookup：仅传 bgm=400602（葬送的芙莉莲），不传 anilist，必须命中 3141
+	runner := NewSpecRunner(mikanTestSource(), RunnerOptions{Fetcher: fetcher})
+	outcome := runner.ReleasesForSubject(context.Background(), ReleaseSubject{
+		IDs:    map[string]string{"bgm": "400602"},
+		Titles: []string{"葬送的芙莉莲"},
+	})
+	if outcome.Err != nil {
+		t.Fatal(outcome.Err)
+	}
+	if len(fetcher.requests) != 1 || fetcher.requests[0] != "https://mikanani.me/RSS/Bangumi?bangumiId=3141" {
+		t.Fatalf("expected bgm-only lookup to hit bangumiId=3141, got %v", fetcher.requests)
+	}
+	if len(outcome.Releases) != 1 || outcome.Releases[0].Transport.InfoHash != hash("c") {
+		t.Fatalf("unexpected releases for bgm-only lookup: %+v", outcome.Releases)
 	}
 }

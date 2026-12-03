@@ -18,11 +18,12 @@ func loadBundledRule(t *testing.T, id string) map[string]any {
 	return value.(map[string]any)
 }
 
-// Anime Garden 的条目只要有标题和磁力就该留下：没有字幕组（接口不给、标题也没有 [组名]）、
-// 没有体积或时间的发布此前被整条丢掉。体积按字节解释（2026-10-09 实测接口给的是字节）。
+// Anime Garden 的条目只要有标题和磁力就该留下：没有字幕组、没有体积或时间的发布此前被整条丢掉；
+// 中文括号 【组名】 也能识别成字幕组；体积按字节解释（2026-10-09 实测接口给的是字节）。
 func TestGardenRuleKeepsReleasesWithoutOptionalFields(t *testing.T) {
 	response := `{"status":"OK","resources":[
 		{"title":"【悠哈璃羽字幕社】描绘直至生命尽头 06","magnet":"magnet:?xt=urn:btih:67YRWF5ZLMADCPW63XVQ2LBAK7ATGCPJ"},
+		{"title":"描绘直至生命尽头 07 1080p","magnet":"magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
 		{"title":"[LoliHouse] Kore Kaite Shine - 06 [1080p]","magnet":"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
 		 "provider":"dmhy","size":564762624,"createdAt":"2026-08-11T22:07:00.000Z","fansub":{"name":"LoliHouse"}}
 	]}`
@@ -32,17 +33,98 @@ func TestGardenRuleKeepsReleasesWithoutOptionalFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Records) != 2 {
+	if len(result.Records) != 3 {
 		t.Fatalf("releases without optional fields were dropped: %+v diagnostics=%+v", result.Records, result.Diagnostics)
 	}
+	foundCJKGroup := false
 	for _, record := range result.Records {
 		if record.Fansub == "LoliHouse" && (record.SizeBytes == nil || *record.SizeBytes != 564762624) {
 			t.Fatalf("garden size must be read as bytes: %+v", record)
+		}
+		if record.Fansub == "悠哈璃羽字幕社" {
+			foundCJKGroup = true
+			if record.SizeBytes != nil || record.PublishedAt != "" {
+				t.Fatalf("missing optional fields must stay absent: %+v", record)
+			}
 		}
 		if record.Fansub == "" && (record.SizeBytes != nil || record.PublishedAt != "") {
 			t.Fatalf("missing optional fields must stay absent: %+v", record)
 		}
 	}
+	if !foundCJKGroup {
+		t.Fatalf("CJK bracket fansub was not parsed: %+v", result.Records)
+	}
+}
+
+func TestToshoRuleUsesMainHostAndParsesSceneFansub(t *testing.T) {
+	var seenURL string
+	fetcher := funcFetcher(func(_ context.Context, req btcrawler.Request) (btcrawler.Response, error) {
+		seenURL = req.URL
+		body := `[{"title":"Sousou no Frieren S02E01 1080p WEB H.264-VARYG (CR)","info_hash":"0123456789abcdef0123456789abcdef01234567","magnet_uri":"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567","total_size":564762624,"seeders":42,"timestamp":1760000000}]`
+		return btcrawler.Response{URL: req.URL, Body: []byte(body)}, nil
+	})
+	result, err := btcrawler.Crawl(context.Background(), loadBundledRule(t, "tosho"),
+		btcrawler.Query{Title: "frieren", Page: 1, Unfiltered: true}, fetcher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seenURL != "https://animetosho.org/feed/json?only_tor=1&q=frieren" {
+		t.Fatalf("unexpected tosho URL: %s", seenURL)
+	}
+	if len(result.Records) != 1 || result.Records[0].Fansub != "VARYG" {
+		t.Fatalf("unexpected tosho records: %+v", result.Records)
+	}
+}
+
+func TestDmhyRuleDropsPlaceholderOneByteSize(t *testing.T) {
+	response := `<?xml version="1.0"?><rss version="2.0"><channel><item>
+		<title>【喵萌奶茶屋】葬送的芙莉莲 - 01</title>
+		<enclosure url="magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567" length="1" type="application/x-bittorrent"/>
+		<pubDate>Thu, 15 Oct 2026 12:00:00 +0800</pubDate>
+	</item></channel></rss>`
+	result, err := btcrawler.Crawl(context.Background(), loadBundledRule(t, "dmhy"),
+		btcrawler.Query{Title: "葬送的芙莉莲", Page: 1, Unfiltered: true},
+		btcrawler.StaticFetcher{Response: btcrawler.Response{Body: []byte(response)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Records) != 1 {
+		t.Fatalf("unexpected dmhy records: %+v", result.Records)
+	}
+	if result.Records[0].SizeBytes != nil {
+		t.Fatalf("dmhy placeholder length=1 must be dropped, got %d", *result.Records[0].SizeBytes)
+	}
+	if result.Records[0].Fansub != "喵萌奶茶屋" {
+		t.Fatalf("want CJK fansub 喵萌奶茶屋, got %q", result.Records[0].Fansub)
+	}
+}
+
+func TestCrawlRequestURLRespectsAllowedHosts(t *testing.T) {
+	mikan := loadBundledRule(t, "mikan")
+	// 允许域名下的番剧页 RSS 可以通过
+	var seenURL string
+	fetcher := funcFetcher(func(_ context.Context, req btcrawler.Request) (btcrawler.Response, error) {
+		seenURL = req.URL
+		return btcrawler.Response{URL: req.URL, Body: []byte(`<?xml version="1.0"?><rss version="2.0"><channel></channel></rss>`)}, nil
+	})
+	if _, err := btcrawler.Crawl(context.Background(), mikan,
+		btcrawler.Query{RequestURL: "https://mikanani.me/RSS/Bangumi?bangumiId=3141", Unfiltered: true}, fetcher); err != nil {
+		t.Fatalf("allowed RequestURL failed: %v", err)
+	}
+	if seenURL != "https://mikanani.me/RSS/Bangumi?bangumiId=3141" {
+		t.Fatalf("unexpected RequestURL: %s", seenURL)
+	}
+	// 非 allowed_hosts 必须被拒绝
+	if _, err := btcrawler.Crawl(context.Background(), mikan,
+		btcrawler.Query{RequestURL: "https://evil.example/RSS/Bangumi?bangumiId=3141", Unfiltered: true}, fetcher); err == nil {
+		t.Fatal("RequestURL outside allowed_hosts must fail")
+	}
+}
+
+type funcFetcher func(context.Context, btcrawler.Request) (btcrawler.Response, error)
+
+func (f funcFetcher) Fetch(ctx context.Context, req btcrawler.Request) (btcrawler.Response, error) {
+	return f(ctx, req)
 }
 
 func TestMikanRuleKeepsReleasesWithoutSize(t *testing.T) {

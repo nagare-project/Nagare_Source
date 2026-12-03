@@ -17,6 +17,7 @@ import (
 	"github.com/PuerkitoBio/goquery"
 	"github.com/andybalholm/cascadia"
 	"github.com/antchfx/htmlquery"
+	"github.com/nagare-project/Nagare_Source/internal/btcrawler"
 	nethtml "golang.org/x/net/html"
 )
 
@@ -754,13 +755,7 @@ func parseDateTime(value, unit, assumeOffset string) (string, error) {
 }
 
 func parseFansub(value string) string {
-	trimmed := strings.TrimSpace(value)
-	if strings.HasPrefix(trimmed, "[") {
-		if end := strings.Index(trimmed, "]"); end > 1 {
-			return strings.TrimSpace(trimmed[1:end])
-		}
-	}
-	return trimmed
+	return btcrawler.ParseFansub(value)
 }
 
 func render(template string, resolve func(string) (string, error)) (string, error) {
