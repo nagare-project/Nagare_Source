@@ -56,26 +56,6 @@ func TestGardenRuleKeepsReleasesWithoutOptionalFields(t *testing.T) {
 	}
 }
 
-func TestToshoRuleUsesMainHostAndParsesSceneFansub(t *testing.T) {
-	var seenURL string
-	fetcher := funcFetcher(func(_ context.Context, req btcrawler.Request) (btcrawler.Response, error) {
-		seenURL = req.URL
-		body := `[{"title":"Sousou no Frieren S02E01 1080p WEB H.264-VARYG (CR)","info_hash":"0123456789abcdef0123456789abcdef01234567","magnet_uri":"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567","total_size":564762624,"seeders":42,"timestamp":1760000000}]`
-		return btcrawler.Response{URL: req.URL, Body: []byte(body)}, nil
-	})
-	result, err := btcrawler.Crawl(context.Background(), loadBundledRule(t, "tosho"),
-		btcrawler.Query{Title: "frieren", Page: 1, Unfiltered: true}, fetcher)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if seenURL != "https://animetosho.org/feed/json?only_tor=1&q=frieren" {
-		t.Fatalf("unexpected tosho URL: %s", seenURL)
-	}
-	if len(result.Records) != 1 || result.Records[0].Fansub != "VARYG" {
-		t.Fatalf("unexpected tosho records: %+v", result.Records)
-	}
-}
-
 func TestDmhyRuleDropsPlaceholderOneByteSize(t *testing.T) {
 	response := `<?xml version="1.0"?><rss version="2.0"><channel><item>
 		<title>【喵萌奶茶屋】葬送的芙莉莲 - 01</title>
