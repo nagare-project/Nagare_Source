@@ -411,7 +411,8 @@ func TestReleasesFromBundledBTRulesSatisfySchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	events := decodeEvents(t, postReleases(t, handler, validReleaseRequest).Body.Bytes())
+	frierenRequest := `{"schema":"nagare-release-search/v1","subject":{"ids":{"anilist":"154587"},"titles":["葬送的芙莉莲","Sousou no Frieren","葬送のフリーレン","Frieren: Beyond Journey's End"]}}`
+	events := decodeEvents(t, postReleases(t, handler, frierenRequest).Body.Bytes())
 	done := events[len(events)-1]
 	if logs.joined() != "" || done["event"] != "done" || done["queried"] != float64(len(runners)) || done["failed"] != float64(0) {
 		t.Fatalf("bundled rules produced invalid releases: logs=%q done=%v", logs.joined(), done)
@@ -420,6 +421,41 @@ func TestReleasesFromBundledBTRulesSatisfySchema(t *testing.T) {
 		if event["event"] == "source_result" && (event["state"] != "ok" || event["count"].(float64) < 1) {
 			t.Fatalf("bundled rule returned no releases from its fixture: %v", event)
 		}
+	}
+}
+
+type subjectCapturingRunner struct {
+	fakeRunner
+	mu      sync.Mutex
+	subject sourceruntime.ReleaseSubject
+}
+
+func (runner *subjectCapturingRunner) Releases(ctx context.Context, titles []string) sourceruntime.ReleaseOutcome {
+	return runner.ReleasesForSubject(ctx, sourceruntime.ReleaseSubject{Titles: titles})
+}
+
+func (runner *subjectCapturingRunner) ReleasesForSubject(_ context.Context, subject sourceruntime.ReleaseSubject) sourceruntime.ReleaseOutcome {
+	runner.mu.Lock()
+	runner.subject = subject
+	runner.mu.Unlock()
+	return sourceruntime.ReleaseOutcome{Releases: []sourceruntime.Release{testRelease("mikan", "1", "[G] Show - 01")}}
+}
+
+func TestReleasesForwardsSubjectIDsToSubjectReleaseSearcher(t *testing.T) {
+	runner := &subjectCapturingRunner{fakeRunner: fakeRunner{source: source("mikan", "bt", true)}}
+	handler, err := New(Options{Root: filepath.Join("..", ".."), Manifest: Manifest{Version: "test"}, Runners: []sourceruntime.Runner{runner}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := postReleases(t, handler, validReleaseRequest)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	runner.mu.Lock()
+	gotID := runner.subject.IDs["anilist"]
+	runner.mu.Unlock()
+	if gotID != "188525" {
+		t.Fatalf("expected anilist id 188525 forwarded, got %q", gotID)
 	}
 }
 

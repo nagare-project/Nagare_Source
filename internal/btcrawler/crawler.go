@@ -27,7 +27,14 @@ type Query struct {
 	// Unfiltered 跳过 matching.require_episode / require_subject：整部作品搜索
 	// （/v1/releases）要的是来源返回的全部发布，选集交给客户端。
 	Unfiltered bool
+	// RequestURL 非空时覆盖规则里 search.request.url（例如 Mikan 按 bangumiId 抓番剧页 RSS）；
+	// 依然必须通过规则的 allowed_hosts 与 URL 安全校验，且不再附加 search.request.query。
+	RequestURL string
 }
+
+// minRealSizeBytes 是视为有效种子体积的下限；dmhy 等 RSS 的 <enclosure length="1"> 是占位值，
+// 低于 1 KiB 的数值按未知体积处理（不写 SizeBytes）。
+const minRealSizeBytes int64 = 1024
 
 type Request struct {
 	Method       string
@@ -157,25 +164,34 @@ func buildRequest(source map[string]any, query Query) (Request, error) {
 		"episode_number": formatNumber(query.Episode),
 		"page":           strconv.Itoa(query.Page),
 	}
-	rawURL, err := renderTemplate(stringValue(requestDocument["url"]), variables, true)
-	if err != nil {
-		return Request{}, fmt.Errorf("search.request.url: %w", err)
-	}
-	parsedURL, err := url.Parse(rawURL)
-	if err != nil {
-		return Request{}, fmt.Errorf("search.request.url: %w", err)
-	}
-	queryValues := parsedURL.Query()
-	queryDocument := objectValue(requestDocument["query"])
-	queryKeys := sortedKeys(queryDocument)
-	for _, key := range queryKeys {
-		value, err := renderTemplate(fmt.Sprint(queryDocument[key]), variables, false)
+	var parsedURL *url.URL
+	if query.RequestURL != "" {
+		var err error
+		parsedURL, err = url.Parse(query.RequestURL)
 		if err != nil {
-			return Request{}, fmt.Errorf("search.request.query.%s: %w", key, err)
+			return Request{}, fmt.Errorf("search.request.url: %w", err)
 		}
-		queryValues.Set(key, value)
+	} else {
+		rawURL, err := renderTemplate(stringValue(requestDocument["url"]), variables, true)
+		if err != nil {
+			return Request{}, fmt.Errorf("search.request.url: %w", err)
+		}
+		parsedURL, err = url.Parse(rawURL)
+		if err != nil {
+			return Request{}, fmt.Errorf("search.request.url: %w", err)
+		}
+		queryValues := parsedURL.Query()
+		queryDocument := objectValue(requestDocument["query"])
+		queryKeys := sortedKeys(queryDocument)
+		for _, key := range queryKeys {
+			value, err := renderTemplate(fmt.Sprint(queryDocument[key]), variables, false)
+			if err != nil {
+				return Request{}, fmt.Errorf("search.request.query.%s: %w", key, err)
+			}
+			queryValues.Set(key, value)
+		}
+		parsedURL.RawQuery = queryValues.Encode()
 	}
-	parsedURL.RawQuery = queryValues.Encode()
 
 	headers := make(http.Header)
 	headerDocument := objectValue(requestDocument["headers"])
@@ -281,7 +297,12 @@ func recordFromRow(source map[string]any, row map[string]string) (btindex.Record
 		if err != nil {
 			return btindex.Record{}, fmt.Errorf("size_bytes: %w", err)
 		}
-		record.SizeBytes = &size
+		if size < 0 {
+			return btindex.Record{}, errors.New("size_bytes must be non-negative")
+		}
+		if size >= minRealSizeBytes {
+			record.SizeBytes = &size
+		}
 	}
 	if value := firstValue(row, "seeders"); value != "" {
 		seeders, err := strconv.ParseInt(value, 10, 64)

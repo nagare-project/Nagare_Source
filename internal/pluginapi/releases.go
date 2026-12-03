@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"time"
 
@@ -67,7 +68,8 @@ func (handler *Handler) postReleases(writer http.ResponseWriter, request *http.R
 		return
 	}
 	flusher := beginNDJSON(writer)
-	handler.streamReleases(writer, flusher, request.Context(), titles, time.Now())
+	subject := sourceruntime.ReleaseSubject{IDs: maps.Clone(input.Subject.IDs), Titles: titles}
+	handler.streamReleases(writer, flusher, request.Context(), subject, time.Now())
 }
 
 // releaseRunners 是本次要查询的来源：全部已启用的 bt 来源。
@@ -82,13 +84,13 @@ func (handler *Handler) releaseRunners() []sourceruntime.Runner {
 }
 
 // streamReleases 每个来源一个 goroutine；谁先结束谁先写，写入只发生在这一个循环里。
-func (handler *Handler) streamReleases(writer io.Writer, flusher http.Flusher, ctx context.Context, titles []string, started time.Time) {
+func (handler *Handler) streamReleases(writer io.Writer, flusher http.Flusher, ctx context.Context, subject sourceruntime.ReleaseSubject, started time.Time) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	active := handler.releaseRunners()
 	messages := make(chan releaseMessage, len(active))
 	for index, runner := range active {
-		go handler.searchReleases(ctx, index, runner, titles, messages)
+		go handler.searchReleases(ctx, index, runner, subject, messages)
 	}
 	write := newEventWriter(writer, flusher, cancel).write
 	succeeded := 0
@@ -112,16 +114,16 @@ func (handler *Handler) streamReleases(writer io.Writer, flusher http.Flusher, c
 	})
 }
 
-func (handler *Handler) searchReleases(ctx context.Context, index int, runner sourceruntime.Runner, titles []string, messages chan<- releaseMessage) {
+func (handler *Handler) searchReleases(ctx context.Context, index int, runner sourceruntime.Runner, subject sourceruntime.ReleaseSubject, messages chan<- releaseMessage) {
 	began := time.Now()
-	outcome := handler.releaseOutcome(ctx, runner, titles)
+	outcome := handler.releaseOutcome(ctx, runner, subject)
 	select {
 	case messages <- releaseMessage{index: index, outcome: outcome, duration: durationMilliseconds(began, time.Now())}:
 	case <-ctx.Done():
 	}
 }
 
-func (handler *Handler) releaseOutcome(ctx context.Context, runner sourceruntime.Runner, titles []string) (outcome sourceruntime.ReleaseOutcome) {
+func (handler *Handler) releaseOutcome(ctx context.Context, runner sourceruntime.Runner, subject sourceruntime.ReleaseSubject) (outcome sourceruntime.ReleaseOutcome) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			// panic 值可能带远端内容，日志只记来源 id。
@@ -129,11 +131,14 @@ func (handler *Handler) releaseOutcome(ctx context.Context, runner sourceruntime
 			outcome = sourceruntime.ReleaseOutcome{Err: sourceruntime.NewError("search_failed", true, "source runtime panicked", nil)}
 		}
 	}()
+	if searcher, ok := runner.(sourceruntime.SubjectReleaseSearcher); ok {
+		return searcher.ReleasesForSubject(ctx, subject)
+	}
 	searcher, ok := runner.(sourceruntime.ReleaseSearcher)
 	if !ok {
 		return sourceruntime.ReleaseOutcome{Err: sourceruntime.NewError("unsupported_rule", false, "source does not support release search", nil)}
 	}
-	return searcher.Releases(ctx, titles)
+	return searcher.Releases(ctx, subject.Titles)
 }
 
 // writeSourceReleases 写出一个来源的全部发布再写它的 source_result；

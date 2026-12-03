@@ -39,6 +39,12 @@ search:
             transforms:
                 - parse_episode
             type: field
+        fansub:
+            expression: title
+            required: false
+            transforms:
+                - parse_fansub
+            type: field
         info_hash:
             expression: $.info_hash
             transforms:
@@ -72,12 +78,12 @@ search:
         type: jsonpath
     request:
         allowed_hosts:
-            - feed.animetosho.org
+            - animetosho.org
         headers:
             Accept: application/json
         method: GET
         timeout_ms: 20000
-        url: https://feed.animetosho.org/json?q={{title}}&only_tor=1
+        url: https://animetosho.org/feed/json?q={{title}}&only_tor=1
     response: json
 selftest:
     expect:

@@ -48,7 +48,21 @@ func releaseCacheKey(sourceID string, titles []string) string {
 		quoted[index] = strconv.Quote(strings.ToLower(title))
 	}
 	sort.Strings(quoted)
-	return sourceID + "\x00" + strings.Join(quoted, "\x00")
+	return sourceID + "\x00q:\x00" + strings.Join(quoted, "\x00")
+}
+
+// releaseMikanCacheKey = 来源 id + 排序后的 Mikan 番剧页 ID 列表，与关键词缓存键空间完全隔离。
+func releaseMikanCacheKey(sourceID string, pages []int32) string {
+	sorted := make([]int, len(pages))
+	for index, id := range pages {
+		sorted[index] = int(id)
+	}
+	sort.Ints(sorted)
+	parts := make([]string, len(sorted))
+	for index, id := range sorted {
+		parts[index] = strconv.Itoa(id)
+	}
+	return sourceID + "\x00mikan:\x00" + strings.Join(parts, ",")
 }
 
 func (cache *releaseCache) get(key string, now time.Time) ([]Release, bool) {

@@ -841,22 +841,50 @@ func normalizeInfoHash(value string) (string, error) {
 	return "", errors.New("infohash is invalid")
 }
 
-func parseFansub(value string) string {
+var (
+	fansubBracketPattern = regexp.MustCompile(`^[\[【]([^\]】]+)[\]】]`)
+	sceneTailPattern     = regexp.MustCompile(`\s*(?:\([^()]*\)|\[[^\[\]]*\])\s*$|\.(?i:mkv|mp4|avi)$`)
+	sceneGroupPattern    = regexp.MustCompile(
+		`(?i)(?:^|[\s.])(?:x26[45]|h\.?26[45]|hevc|avc|av1|xvid|aac[0-9.]*|e?ac-?3[0-9.]*|ddp?[0-9.]*(?:\.atmos)?|` +
+			`flac[0-9.]*|opus[0-9.]*|dts[a-z0-9.]*|truehd[0-9.]*|mp3|10-?bits?|8-?bits?|hi10p?|` +
+			`web(?:rip|-?dl)?|blu-?ray|bdrip|bdremux|remux|hdtv|26[45]|[0-9]\.[0-9]|atmos|vostfr|multi|dual-?audio)?` +
+			`-([a-z0-9][a-z0-9_]*(?:-[a-z0-9][a-z0-9_]*)*)$`)
+	sceneNotGroups = map[string]bool{"dl": true, "rip": true, "ray": true, "dual": true, "multi": true}
+)
+
+// ParseFansub 从发布标题中提取字幕组 / 发布组名：
+// 1. 优先读开头的方括号组名（支持 [...] 与中文 【...】，过滤纯分辨率标签）；
+// 2. 无开头括号时按 Scene 命名习惯剥离尾部备注与扩展名，读取结尾的 "-Group"。
+func ParseFansub(value string) string {
 	trimmed := strings.TrimSpace(value)
-	if !strings.HasPrefix(trimmed, "[") {
-		return ""
+	if match := fansubBracketPattern.FindStringSubmatch(trimmed); match != nil {
+		group := strings.TrimSpace(match[1])
+		upper := strings.ToUpper(group)
+		if strings.Contains(upper, "1080") || strings.Contains(upper, "720") || strings.Contains(upper, "2160") {
+			return ""
+		}
+		return group
 	}
-	end := strings.Index(trimmed, "]")
-	if end <= 1 {
-		return ""
-	}
-	group := strings.TrimSpace(trimmed[1:end])
-	upper := strings.ToUpper(group)
-	if strings.Contains(upper, "1080") || strings.Contains(upper, "720") || strings.Contains(upper, "2160") {
-		return ""
-	}
-	return group
+	return sceneGroup(trimmed)
 }
+
+func sceneGroup(title string) string {
+	name := strings.TrimSpace(title)
+	for range 4 {
+		cut := strings.TrimSpace(sceneTailPattern.ReplaceAllString(name, ""))
+		if cut == name {
+			break
+		}
+		name = cut
+	}
+	match := sceneGroupPattern.FindStringSubmatch(name)
+	if match == nil || sceneNotGroups[strings.ToLower(match[1])] {
+		return ""
+	}
+	return match[1]
+}
+
+func parseFansub(value string) string { return ParseFansub(value) }
 
 func firstNonEmpty(values []string) string {
 	for _, value := range values {
