@@ -23,7 +23,11 @@ const (
 	// 选集窗口等不起来源的完整 timeout_ms（20 秒）：国内直连或走代理时 Mikan / ACG.RIP
 	// 常见在 6–12 秒返回，15 秒兼顾慢源命中率与上限（快的源流式先回，不被拖慢）。
 	releaseSearchDeadline = 15 * time.Second
-	releaseTitleLimit     = 4
+	// 某源整次不可达/超时后，短时冷却期内把 deadline 压到 3 秒：既不让被墙源每次切番都
+	// 拖满 15 秒，又保留探测机会让用户开启代理后能立即自动恢复。
+	sourceFailureCooldown   = 3 * time.Minute
+	cooldownReleaseDeadline = 3 * time.Second
+	releaseTitleLimit       = 4
 	releaseTitleMaxRunes  = 512
 	// 与 animego 保持一致：单部作品被 Mikan 拆成多页时最多读前 4 页。
 	maxMikanPages = 4
@@ -122,7 +126,8 @@ func (runner *SpecRunner) ReleasesForSubject(ctx context.Context, subject Releas
 		return ReleaseOutcome{Releases: releases, Cached: true}
 	}
 	// deadline 从进入来源算起，排队等并发槽位的时间也计入。
-	searchContext, cancel := context.WithTimeout(ctx, runner.releaseDeadline())
+	deadline, cooling, epoch := runner.releaseDeadlineState()
+	searchContext, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
 	select {
 	case runner.semaphore <- struct{}{}:
@@ -152,6 +157,15 @@ func (runner *SpecRunner) ReleasesForSubject(ctx context.Context, subject Releas
 		records = newRelevanceMatcher(titles).filterRecords(records)
 	}
 	releases := releasesFromRecords(records)
+	if err != nil && len(releases) == 0 && ctx.Err() == nil {
+		// 冷却期内被 3s 截断的失败不续期冷却，避免慢但可达的源被永久锁死；
+		// 同时校验 epoch，防止旧请求的迟到超时覆盖新请求的成功恢复。
+		if !cooling {
+			runner.enterCooldown(epoch)
+		}
+	} else if err == nil || len(releases) > 0 {
+		runner.clearCooldown()
+	}
 	if ttl := runner.releaseCacheTTL(len(releases) == 0); err == nil && ttl > 0 {
 		runner.releaseCache.put(key, releases, runner.now(), ttl)
 	}
@@ -226,12 +240,40 @@ func (runner *SpecRunner) releaseCacheTTL(empty bool) time.Duration {
 	return ttl
 }
 
-func (runner *SpecRunner) releaseDeadline() time.Duration {
+func (runner *SpecRunner) enterCooldown(expectedEpoch uint64) {
+	runner.cooldownMu.Lock()
+	if runner.cooldownEpoch == expectedEpoch {
+		runner.coolUntil = runner.now().Add(sourceFailureCooldown)
+	}
+	runner.cooldownMu.Unlock()
+}
+
+func (runner *SpecRunner) clearCooldown() {
+	runner.cooldownMu.Lock()
+	runner.coolUntil = time.Time{}
+	runner.cooldownEpoch++
+	runner.cooldownMu.Unlock()
+}
+
+func (runner *SpecRunner) releaseDeadlineState() (time.Duration, bool, uint64) {
 	timeout := time.Duration(integer(object(runner.source["limits"])["timeout_ms"], 0)) * time.Millisecond
 	if timeout <= 0 || timeout > releaseSearchDeadline {
-		return releaseSearchDeadline
+		timeout = releaseSearchDeadline
 	}
-	return timeout
+	runner.cooldownMu.Lock()
+	until := runner.coolUntil
+	epoch := runner.cooldownEpoch
+	runner.cooldownMu.Unlock()
+	cooling := !until.IsZero() && runner.now().Before(until)
+	if cooling && timeout > cooldownReleaseDeadline {
+		return cooldownReleaseDeadline, true, epoch
+	}
+	return timeout, cooling, epoch
+}
+
+func (runner *SpecRunner) releaseDeadline() time.Duration {
+	deadline, _, _ := runner.releaseDeadlineState()
+	return deadline
 }
 
 type titleOutcome struct {

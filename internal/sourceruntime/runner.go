@@ -39,6 +39,9 @@ type SpecRunner struct {
 	releaseCache   *releaseCache
 	now            func() time.Time
 	mikanLookup    func(anilistID int32, bgmID *int32) []int32
+	cooldownMu     sync.Mutex
+	coolUntil      time.Time
+	cooldownEpoch  uint64
 }
 
 type rateGate struct {

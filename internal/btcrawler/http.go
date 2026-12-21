@@ -44,6 +44,80 @@ type HTTPFetcher struct {
 	Proxy func(*http.Request) (*url.URL, error)
 }
 
+const (
+	// connectTimeout bounds TCP dialing and TLS handshaking so blocked or blackholed
+	// hosts fail fast instead of stalling the whole release search for 15 seconds.
+	connectTimeout     = 4 * time.Second
+	maxProxyTransports = 16
+)
+
+type allowedHostsKey struct{}
+
+var (
+	sharedDialer          = &net.Dialer{Timeout: connectTimeout, KeepAlive: 30 * time.Second}
+	sharedDirectTransport = &http.Transport{
+		Proxy:               nil,
+		ForceAttemptHTTP2:   true,
+		MaxIdleConns:        64,
+		MaxIdleConnsPerHost: 8,
+		IdleConnTimeout:     60 * time.Second,
+		TLSHandshakeTimeout: connectTimeout,
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			allowedHosts, _ := ctx.Value(allowedHostsKey{}).([]string)
+			host, port, err := net.SplitHostPort(address)
+			if err != nil {
+				return nil, err
+			}
+			if !hostAllowed(strings.ToLower(strings.TrimRight(host, ".")), allowedHosts) {
+				return nil, fmt.Errorf("host %q is outside allowed_hosts", host)
+			}
+			addresses, err := resolvePublic(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			var lastError error
+			for _, resolved := range addresses {
+				connection, err := sharedDialer.DialContext(ctx, network, net.JoinHostPort(resolved.String(), port))
+				if err == nil {
+					return connection, nil
+				}
+				lastError = err
+			}
+			return nil, lastError
+		},
+	}
+
+	sharedProxyMu         sync.Mutex
+	sharedProxyTransports = map[string]*http.Transport{}
+)
+
+func getSharedProxyTransport(proxyURL *url.URL) *http.Transport {
+	key := proxyURL.String()
+	sharedProxyMu.Lock()
+	defer sharedProxyMu.Unlock()
+	if existing, ok := sharedProxyTransports[key]; ok {
+		return existing
+	}
+	if len(sharedProxyTransports) >= maxProxyTransports {
+		for k, old := range sharedProxyTransports {
+			old.CloseIdleConnections()
+			delete(sharedProxyTransports, k)
+		}
+	}
+	cloned := *proxyURL
+	tr := &http.Transport{
+		Proxy:               http.ProxyURL(&cloned),
+		ForceAttemptHTTP2:   true,
+		MaxIdleConns:        64,
+		MaxIdleConnsPerHost: 8,
+		IdleConnTimeout:     60 * time.Second,
+		TLSHandshakeTimeout: connectTimeout,
+		DialContext:         sharedDialer.DialContext,
+	}
+	sharedProxyTransports[key] = tr
+	return tr
+}
+
 func (fetcher HTTPFetcher) Fetch(ctx context.Context, request Request) (Response, error) {
 	if err := validateRequestTarget(request.URL, request.AllowedHosts); err != nil {
 		return Response{}, err
@@ -54,50 +128,17 @@ func (fetcher HTTPFetcher) Fetch(ctx context.Context, request Request) (Response
 	}
 	requestContext, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	allowedCopy := append([]string(nil), request.AllowedHosts...)
+	requestContext = context.WithValue(requestContext, allowedHostsKey{}, allowedCopy)
 
 	proxyFunc := fetcher.Proxy
 	if proxyFunc == nil {
 		proxyFunc = netproxy.ProxyForRequest
 	}
-	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
-	directTransport := &http.Transport{
-		Proxy:                 nil,
-		ForceAttemptHTTP2:     true,
-		TLSHandshakeTimeout:   timeout,
-		ResponseHeaderTimeout: timeout,
-		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(address)
-			if err != nil {
-				return nil, err
-			}
-			if !hostAllowed(strings.ToLower(strings.TrimRight(host, ".")), request.AllowedHosts) {
-				return nil, fmt.Errorf("host %q is outside allowed_hosts", host)
-			}
-			addresses, err := resolvePublic(ctx, host)
-			if err != nil {
-				return nil, err
-			}
-			var lastError error
-			for _, resolved := range addresses {
-				connection, err := dialer.DialContext(ctx, network, net.JoinHostPort(resolved.String(), port))
-				if err == nil {
-					return connection, nil
-				}
-				lastError = err
-			}
-			return nil, lastError
-		},
-	}
-	defer directTransport.CloseIdleConnections()
-
 	rt := &perHopProxyTransport{
-		direct:          directTransport,
-		proxyFunc:       proxyFunc,
-		dialer:          dialer,
-		timeout:         timeout,
-		proxyTransports: map[string]*http.Transport{},
+		direct:    sharedDirectTransport,
+		proxyFunc: proxyFunc,
 	}
-	defer rt.CloseIdleConnections()
 
 	client := &http.Client{
 		Transport: rt,
@@ -148,18 +189,14 @@ func (fetcher HTTPFetcher) Fetch(ctx context.Context, request Request) (Response
 }
 
 // perHopProxyTransport routes each request hop independently: direct hops always
-// use directTransport (Proxy: nil + hostAllowed + resolvePublic), while proxied
-// hops use a transport pinned to that hop's proxy URL so direct and proxied
-// dialing can never be confused across redirects.
+// use sharedDirectTransport (Proxy: nil + hostAllowed + resolvePublic), while
+// proxied hops reuse a shared transport pinned to that hop's proxy URL.
 type perHopProxyTransport struct {
 	direct    *http.Transport
 	proxyFunc func(*http.Request) (*url.URL, error)
-	dialer    *net.Dialer
-	timeout   time.Duration
 
-	mu              sync.Mutex
-	proxyTransports map[string]*http.Transport
-	seenProxies     []*url.URL
+	mu          sync.Mutex
+	seenProxies []*url.URL
 }
 
 func (t *perHopProxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -170,28 +207,11 @@ func (t *perHopProxyTransport) RoundTrip(req *http.Request) (*http.Response, err
 	if proxyURL == nil {
 		return t.direct.RoundTrip(req)
 	}
-	tr := t.transportForProxy(proxyURL)
-	return tr.RoundTrip(req)
-}
-
-func (t *perHopProxyTransport) transportForProxy(proxyURL *url.URL) *http.Transport {
-	key := proxyURL.String()
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if existing, ok := t.proxyTransports[key]; ok {
-		return existing
-	}
 	cloned := *proxyURL
+	t.mu.Lock()
 	t.seenProxies = append(t.seenProxies, &cloned)
-	tr := &http.Transport{
-		Proxy:                 http.ProxyURL(&cloned),
-		ForceAttemptHTTP2:     true,
-		TLSHandshakeTimeout:   t.timeout,
-		ResponseHeaderTimeout: t.timeout,
-		DialContext:           t.dialer.DialContext,
-	}
-	t.proxyTransports[key] = tr
-	return tr
+	t.mu.Unlock()
+	return getSharedProxyTransport(&cloned).RoundTrip(req)
 }
 
 func (t *perHopProxyTransport) SeenProxies() []*url.URL {
@@ -200,18 +220,6 @@ func (t *perHopProxyTransport) SeenProxies() []*url.URL {
 	out := make([]*url.URL, len(t.seenProxies))
 	copy(out, t.seenProxies)
 	return out
-}
-
-func (t *perHopProxyTransport) CloseIdleConnections() {
-	t.mu.Lock()
-	transports := make([]*http.Transport, 0, len(t.proxyTransports))
-	for _, tr := range t.proxyTransports {
-		transports = append(transports, tr)
-	}
-	t.mu.Unlock()
-	for _, tr := range transports {
-		tr.CloseIdleConnections()
-	}
 }
 
 func sanitizeRequestError(err error) error {

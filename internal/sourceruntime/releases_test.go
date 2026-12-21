@@ -366,6 +366,46 @@ func TestReleaseDeadlineIsCappedAtFifteenSeconds(t *testing.T) {
 	}
 }
 
+type cooldownFailFetcher struct{}
+
+func (cooldownFailFetcher) Fetch(context.Context, btcrawler.Request) (btcrawler.Response, error) {
+	return btcrawler.Response{}, errors.New("connection timed out")
+}
+
+func TestReleaseCooldownShortensDeadlineAndRecoversOnSuccess(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	source := releaseSource()
+	object(source["limits"])["timeout_ms"] = 20000
+	runner := NewSpecRunner(source, RunnerOptions{
+		Fetcher: cooldownFailFetcher{},
+		Now:     func() time.Time { return now },
+	})
+	if got := runner.releaseDeadline(); got != 15*time.Second {
+		t.Fatalf("initial deadline: got %s want 15s", got)
+	}
+	out := runner.Releases(context.Background(), []string{"Blocked Show"})
+	if out.Err == nil || len(out.Releases) != 0 {
+		t.Fatalf("expected failure with 0 releases, got %+v", out)
+	}
+	if got := runner.releaseDeadline(); got != cooldownReleaseDeadline {
+		t.Fatalf("cooldown deadline: got %s want %s", got, cooldownReleaseDeadline)
+	}
+	// 冷却期内再次失败不得续期冷却
+	now = now.Add(time.Minute)
+	_ = runner.Releases(context.Background(), []string{"Blocked Show 2"})
+	now = now.Add(sourceFailureCooldown - time.Minute + time.Second)
+	if got := runner.releaseDeadline(); got != 15*time.Second {
+		t.Fatalf("cooldown should expire without sticky renewal: got %s want 15s", got)
+	}
+	// 旧 epoch 的失败不能覆盖新成功
+	_, _, beforeSuccessEpoch := runner.releaseDeadlineState()
+	runner.clearCooldown()
+	runner.enterCooldown(beforeSuccessEpoch)
+	if got := runner.releaseDeadline(); got != 15*time.Second {
+		t.Fatalf("stale failure must not re-enter cooldown: got %s want 15s", got)
+	}
+}
+
 func TestReleaseTitleIsTruncatedOnRuneBoundary(t *testing.T) {
 	long := strings.Repeat("葬", 600)
 	got := truncateRunes(long, releaseTitleMaxRunes)
