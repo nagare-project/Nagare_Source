@@ -2,6 +2,7 @@ package btcrawler_test
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -88,8 +89,15 @@ func TestCrawlRequestURLRespectsAllowedHosts(t *testing.T) {
 		return btcrawler.Response{URL: req.URL, Body: []byte(`<?xml version="1.0"?><rss version="2.0"><channel></channel></rss>`)}, nil
 	})
 	if _, err := btcrawler.Crawl(context.Background(), mikan,
+		btcrawler.Query{RequestURL: "https://mikanime.tv/RSS/Bangumi?bangumiId=3141", Unfiltered: true}, fetcher); err != nil {
+		t.Fatalf("allowed mikanime.tv RequestURL failed: %v", err)
+	}
+	if seenURL != "https://mikanime.tv/RSS/Bangumi?bangumiId=3141" {
+		t.Fatalf("unexpected RequestURL: %s", seenURL)
+	}
+	if _, err := btcrawler.Crawl(context.Background(), mikan,
 		btcrawler.Query{RequestURL: "https://mikanani.me/RSS/Bangumi?bangumiId=3141", Unfiltered: true}, fetcher); err != nil {
-		t.Fatalf("allowed RequestURL failed: %v", err)
+		t.Fatalf("allowed mikanani.me RequestURL failed: %v", err)
 	}
 	if seenURL != "https://mikanani.me/RSS/Bangumi?bangumiId=3141" {
 		t.Fatalf("unexpected RequestURL: %s", seenURL)
@@ -121,5 +129,34 @@ func TestMikanRuleKeepsReleasesWithoutSize(t *testing.T) {
 	}
 	if len(result.Records) != 1 || result.Records[0].SizeBytes != nil {
 		t.Fatalf("mikan release without contentLength was dropped: %+v diagnostics=%+v", result.Records, result.Diagnostics)
+	}
+}
+
+func TestAniBTRuleExtractsMagnetTorrentURLFansubAndSize(t *testing.T) {
+	fixture, err := os.ReadFile(filepath.Join("..", "..", "fixtures", "responses", "anibt.xml"))
+	if err != nil {
+		t.Fatalf("read anibt fixture: %v", err)
+	}
+	res, err := btcrawler.Crawl(context.Background(), loadBundledRule(t, "anibt"),
+		btcrawler.Query{Title: "葬送的芙莉莲", Page: 1, Unfiltered: true},
+		btcrawler.StaticFetcher{Response: btcrawler.Response{Body: fixture}})
+	if err != nil {
+		t.Fatalf("crawl anibt fixture: %v", err)
+	}
+	if len(res.Records) != 1 {
+		t.Fatalf("expected 1 anibt record, got %d diagnostics=%+v", len(res.Records), res.Diagnostics)
+	}
+	rec := res.Records[0]
+	if rec.InfoHash != "0123456789abcdef0123456789abcdef01234567" {
+		t.Fatalf("unexpected infohash: %q", rec.InfoHash)
+	}
+	if rec.TorrentURL != "https://anibt.net/api/torrent/rel_example1.torrent" {
+		t.Fatalf("unexpected torrent url: %q", rec.TorrentURL)
+	}
+	if rec.Fansub != "LoliHouse" {
+		t.Fatalf("unexpected fansub: %q", rec.Fansub)
+	}
+	if rec.SizeBytes == nil || *rec.SizeBytes != 409803647 {
+		t.Fatalf("unexpected size: %v", rec.SizeBytes)
 	}
 }

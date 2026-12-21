@@ -352,13 +352,13 @@ func TestNormalizeReleaseTitles(t *testing.T) {
 	}
 }
 
-func TestReleaseDeadlineIsCappedAtEightSeconds(t *testing.T) {
+func TestReleaseDeadlineIsCappedAtFifteenSeconds(t *testing.T) {
 	source := releaseSource()
 	limits := object(source["limits"])
 	for _, tc := range []struct {
 		timeout any
 		want    time.Duration
-	}{{20000, 8 * time.Second}, {3000, 3 * time.Second}, {nil, 8 * time.Second}} {
+	}{{20000, 15 * time.Second}, {3000, 3 * time.Second}, {nil, 15 * time.Second}} {
 		limits["timeout_ms"] = tc.timeout
 		if got := NewSpecRunner(source, RunnerOptions{}).releaseDeadline(); got != tc.want {
 			t.Errorf("timeout_ms=%v: got %s want %s", tc.timeout, got, tc.want)

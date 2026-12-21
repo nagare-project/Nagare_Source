@@ -1,0 +1,114 @@
+defaults:
+    subtitle_languages: []
+enabled: true
+homepage: https://anibt.net
+id: anibt
+kind: bt
+limits:
+    concurrency: 3
+    max_redirects: 3
+    max_response_bytes: 5242880
+    requests_per_minute: 120
+    timeout_ms: 20000
+matching:
+    require_episode: true
+    # 站点已按番剧归类与关键词筛选（例如搜「冰之城墙 第二季」会命中未写季数的单集发布），
+    # 不能再用简体标题做子串复核，否则会把归类好的发布整批丢掉。
+    require_subject: false
+name: AniBT
+# AniBT RSS：官方提供 /rss/magnets.xml?q= 公开检索，同时给出 40 位 infohash 与 .torrent 直链、
+# 字幕组名与精确字节数；单次最多返回 100 条。
+origin:
+    ecosystem: community
+    license: AGPL-3.0
+    upstream: https://anibt.net
+    version: "1"
+ranking:
+    has_seeders: false
+    priority: 0
+resolve:
+    mode: direct
+    transport: torrent
+    url: '{{magnet}}'
+schema: nagare-source/v1
+search:
+    fields:
+        episode:
+            expression: title
+            required: false
+            transforms:
+                - parse_episode
+            type: field
+        fansub:
+            any:
+                - expression: ./anibt:groupName/text()
+                  type: xpath
+                - expression: title
+                  transforms:
+                    - parse_fansub
+                  type: field
+            required: false
+        magnet:
+            expression: ./torrent:torrent/torrent:infohash/text()
+            required: false
+            transforms:
+                - pattern: '[0-9a-fA-F]{40}'
+                  type: regex
+                - display_name_from: title
+                  trackers:
+                    - http://nyaa.tracker.wf:7777/announce
+                    - http://tracker.opentrackr.org:1337/announce
+                  type: magnet
+            type: xpath
+        published_at:
+            any:
+                - expression: ./pubDate/text()
+                  type: xpath
+                - expression: ./torrent:torrent/torrent:pubDate/text()
+                  type: xpath
+            required: false
+            transforms:
+                - type: parse_datetime
+                  unit: auto
+        size_bytes:
+            any:
+                - expression: ./anibt:fileSize/text()
+                  type: xpath
+                - expression: ./torrent:torrent/torrent:contentLength/text()
+                  type: xpath
+                - expression: ./enclosure/@length
+                  type: xpath
+            required: false
+            transforms:
+                - type: parse_size
+                  unit: B
+        title:
+            expression: ./title/text()
+            type: xpath
+        torrent_url:
+            any:
+                - expression: ./enclosure/@url
+                  type: xpath
+                - expression: ./anibt:torrentUrl/text()
+                  type: xpath
+            required: false
+    items:
+        expression: /rss/channel/item
+        type: xpath
+    namespaces:
+        anibt: https://anibt.net/xmlns/rss/1.0/
+        torrent: https://anibt.moe/xmlns/0.1/
+    request:
+        allowed_hosts:
+            - anibt.net
+        method: GET
+        timeout_ms: 20000
+        url: https://anibt.net/rss/magnets.xml?q={{title}}
+    response: xml
+selftest:
+    expect:
+        min_candidates: 1
+        transport: torrent
+    request:
+        query: 葬送的芙莉莲
+tier: 3

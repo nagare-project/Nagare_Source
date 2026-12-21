@@ -8,10 +8,14 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/nagare-project/Nagare_Source/internal/netproxy"
 )
 
 // StaticFetcher feeds a saved response through the same extraction path as a
@@ -32,11 +36,15 @@ func (fetcher StaticFetcher) Fetch(_ context.Context, request Request) (Response
 }
 
 // HTTPFetcher executes a Source Spec request with redirect, DNS, timeout, and
-// response-size enforcement. It intentionally does not use environment proxy
-// variables because they would bypass the target-address checks.
-type HTTPFetcher struct{}
+// response-size enforcement. Outbound requests honor environment proxy settings
+// and OS system proxy settings (macOS/Windows) while still enforcing
+// allowed_hosts and target validation on the initial URL and every redirect.
+type HTTPFetcher struct {
+	// Proxy overrides proxy resolution for tests; nil uses netproxy.ProxyForRequest.
+	Proxy func(*http.Request) (*url.URL, error)
+}
 
-func (HTTPFetcher) Fetch(ctx context.Context, request Request) (Response, error) {
+func (fetcher HTTPFetcher) Fetch(ctx context.Context, request Request) (Response, error) {
 	if err := validateRequestTarget(request.URL, request.AllowedHosts); err != nil {
 		return Response{}, err
 	}
@@ -47,8 +55,12 @@ func (HTTPFetcher) Fetch(ctx context.Context, request Request) (Response, error)
 	requestContext, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	proxyFunc := fetcher.Proxy
+	if proxyFunc == nil {
+		proxyFunc = netproxy.ProxyForRequest
+	}
 	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
-	transport := &http.Transport{
+	directTransport := &http.Transport{
 		Proxy:                 nil,
 		ForceAttemptHTTP2:     true,
 		TLSHandshakeTimeout:   timeout,
@@ -58,7 +70,7 @@ func (HTTPFetcher) Fetch(ctx context.Context, request Request) (Response, error)
 			if err != nil {
 				return nil, err
 			}
-			if !hostAllowed(strings.ToLower(strings.TrimSuffix(host, ".")), request.AllowedHosts) {
+			if !hostAllowed(strings.ToLower(strings.TrimRight(host, ".")), request.AllowedHosts) {
 				return nil, fmt.Errorf("host %q is outside allowed_hosts", host)
 			}
 			addresses, err := resolvePublic(ctx, host)
@@ -76,9 +88,19 @@ func (HTTPFetcher) Fetch(ctx context.Context, request Request) (Response, error)
 			return nil, lastError
 		},
 	}
-	defer transport.CloseIdleConnections()
+	defer directTransport.CloseIdleConnections()
+
+	rt := &perHopProxyTransport{
+		direct:          directTransport,
+		proxyFunc:       proxyFunc,
+		dialer:          dialer,
+		timeout:         timeout,
+		proxyTransports: map[string]*http.Transport{},
+	}
+	defer rt.CloseIdleConnections()
+
 	client := &http.Client{
-		Transport: transport,
+		Transport: rt,
 		Timeout:   timeout,
 		CheckRedirect: func(next *http.Request, previous []*http.Request) error {
 			if len(previous) > request.MaxRedirects {
@@ -92,6 +114,9 @@ func (HTTPFetcher) Fetch(ctx context.Context, request Request) (Response, error)
 		return Response{}, err
 	}
 	httpRequest.Header = request.Headers.Clone()
+	if httpRequest.Header == nil {
+		httpRequest.Header = make(http.Header)
+	}
 	if httpRequest.Header.Get("User-Agent") == "" {
 		httpRequest.Header.Set("User-Agent", "Nagare-Source/1 (+https://github.com/nagare-project/Nagare_Source)")
 	}
@@ -102,7 +127,7 @@ func (HTTPFetcher) Fetch(ctx context.Context, request Request) (Response, error)
 	}
 	response, err := client.Do(httpRequest)
 	if err != nil {
-		return Response{}, sanitizeRequestError(err)
+		return Response{}, sanitizeRequestErrorWithProxies(err, rt.SeenProxies())
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
@@ -122,11 +147,83 @@ func (HTTPFetcher) Fetch(ctx context.Context, request Request) (Response, error)
 	return Response{URL: response.Request.URL.String(), Body: body}, nil
 }
 
+// perHopProxyTransport routes each request hop independently: direct hops always
+// use directTransport (Proxy: nil + hostAllowed + resolvePublic), while proxied
+// hops use a transport pinned to that hop's proxy URL so direct and proxied
+// dialing can never be confused across redirects.
+type perHopProxyTransport struct {
+	direct    *http.Transport
+	proxyFunc func(*http.Request) (*url.URL, error)
+	dialer    *net.Dialer
+	timeout   time.Duration
+
+	mu              sync.Mutex
+	proxyTransports map[string]*http.Transport
+	seenProxies     []*url.URL
+}
+
+func (t *perHopProxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	proxyURL, err := t.proxyFunc(req)
+	if err != nil {
+		return nil, err
+	}
+	if proxyURL == nil {
+		return t.direct.RoundTrip(req)
+	}
+	tr := t.transportForProxy(proxyURL)
+	return tr.RoundTrip(req)
+}
+
+func (t *perHopProxyTransport) transportForProxy(proxyURL *url.URL) *http.Transport {
+	key := proxyURL.String()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if existing, ok := t.proxyTransports[key]; ok {
+		return existing
+	}
+	cloned := *proxyURL
+	t.seenProxies = append(t.seenProxies, &cloned)
+	tr := &http.Transport{
+		Proxy:                 http.ProxyURL(&cloned),
+		ForceAttemptHTTP2:     true,
+		TLSHandshakeTimeout:   t.timeout,
+		ResponseHeaderTimeout: t.timeout,
+		DialContext:           t.dialer.DialContext,
+	}
+	t.proxyTransports[key] = tr
+	return tr
+}
+
+func (t *perHopProxyTransport) SeenProxies() []*url.URL {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make([]*url.URL, len(t.seenProxies))
+	copy(out, t.seenProxies)
+	return out
+}
+
+func (t *perHopProxyTransport) CloseIdleConnections() {
+	t.mu.Lock()
+	transports := make([]*http.Transport, 0, len(t.proxyTransports))
+	for _, tr := range t.proxyTransports {
+		transports = append(transports, tr)
+	}
+	t.mu.Unlock()
+	for _, tr := range transports {
+		tr.CloseIdleConnections()
+	}
+}
+
 func sanitizeRequestError(err error) error {
+	return sanitizeRequestErrorWithProxies(err, nil)
+}
+
+func sanitizeRequestErrorWithProxies(err error, proxies []*url.URL) error {
 	operation := "HTTP"
+	cur := err
 	for range 8 {
-		urlError, ok := err.(*url.Error)
-		if !ok {
+		var urlError *url.Error
+		if !errors.As(cur, &urlError) {
 			break
 		}
 		if urlError.Op != "" {
@@ -135,9 +232,13 @@ func sanitizeRequestError(err error) error {
 		if urlError.Err == nil {
 			break
 		}
-		err = urlError.Err
+		cur = urlError.Err
 	}
-	return fmt.Errorf("%s request failed: %w", operation, err)
+	sanitized := netproxy.SanitizeError(cur, nil)
+	for _, proxyURL := range proxies {
+		sanitized = netproxy.SanitizeError(sanitized, proxyURL)
+	}
+	return fmt.Errorf("%s request failed: %w", operation, sanitized)
 }
 
 func validateRequestTarget(rawURL string, allowedHosts []string) error {
@@ -151,9 +252,12 @@ func validateRequestTarget(rawURL string, allowedHosts []string) error {
 	if parsed.User != nil {
 		return errors.New("URL credentials are forbidden")
 	}
-	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
+	host := strings.ToLower(strings.TrimRight(parsed.Hostname(), "."))
 	if host == "" {
 		return errors.New("URL has no host")
+	}
+	if strings.Contains(host, "%") {
+		return fmt.Errorf("host %q with zone identifier is forbidden", host)
 	}
 	if !hostAllowed(host, allowedHosts) {
 		return fmt.Errorf("host %q is outside allowed_hosts", host)
@@ -161,7 +265,7 @@ func validateRequestTarget(rawURL string, allowedHosts []string) error {
 	if ip := net.ParseIP(host); ip != nil && !isPublicIP(ip) {
 		return fmt.Errorf("non-public IP %q is forbidden", host)
 	}
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") {
+	if host == "localhost" || host == "local" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") {
 		return fmt.Errorf("local host %q is forbidden", host)
 	}
 	port := parsed.Port()
@@ -198,9 +302,25 @@ func resolvePublic(ctx context.Context, host string) ([]net.IP, error) {
 	return result, nil
 }
 
+var (
+	cgnatPrefix     = netip.MustParsePrefix("100.64.0.0/10")
+	thisNetV4Prefix = netip.MustParsePrefix("0.0.0.0/8")
+)
+
 func isPublicIP(ip net.IP) bool {
-	return ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback() &&
-		!ip.IsLinkLocalUnicast() && !ip.IsLinkLocalMulticast() && !ip.IsUnspecified()
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() ||
+		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+		return false
+	}
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return false
+	}
+	addr = addr.Unmap()
+	if addr.Is4() && (cgnatPrefix.Contains(addr) || thisNetV4Prefix.Contains(addr)) {
+		return false
+	}
+	return true
 }
 
 func hostAllowed(host string, allowedHosts []string) bool {

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:anibt="https://anibt.net/xmlns/rss/1.0/">
+  <channel>
+    <title>AniBT Anime Releases - Search: 葬送的芙莉莲</title>
+    <item>
+      <title>[LoliHouse] 葬送的芙莉莲 / Sousou no Frieren - 01 [WebRip 1080p HEVC-10bit AAC][简繁内封字幕]</title>
+      <link>https://anibt.net/release/rel_example1</link>
+      <guid isPermaLink="false">rel_example1</guid>
+      <pubDate>Sat, 19 Dec 2026 02:11:12 +0800</pubDate>
+      <anibt:torrentUrl>https://anibt.net/api/torrent/rel_example1.torrent</anibt:torrentUrl>
+      <anibt:groupName>LoliHouse</anibt:groupName>
+      <anibt:fileSize>409803647</anibt:fileSize>
+      <torrent xmlns="https://anibt.moe/xmlns/0.1/">
+        <link>https://anibt.net/release/rel_example1</link>
+        <contentLength>409803647</contentLength>
+        <pubDate>2026-12-19T02:11:12+08:00</pubDate>
+        <infohash>0123456789abcdef0123456789abcdef01234567</infohash>
+      </torrent>
+      <enclosure url="https://anibt.net/api/torrent/rel_example1.torrent" length="409803647" type="application/x-bittorrent" />
+    </item>
+  </channel>
+</rss>

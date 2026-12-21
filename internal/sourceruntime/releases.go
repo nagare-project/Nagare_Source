@@ -20,8 +20,9 @@ import (
 // Mikan 在作品 ID 命中 mikanidmap 时改抓番剧页 RSS（含拆页多页，上限 maxMikanPages 页）代替关键词搜索；
 // 关键词搜索的结果统一经 relevanceMatcher 去掉跨作品误命中。
 const (
-	// 选集窗口等不起来源的完整 timeout_ms（20 秒）：到点就把已经拿到的部分交出去。
-	releaseSearchDeadline = 8 * time.Second
+	// 选集窗口等不起来源的完整 timeout_ms（20 秒）：国内直连或走代理时 Mikan / ACG.RIP
+	// 常见在 6–12 秒返回，15 秒兼顾慢源命中率与上限（快的源流式先回，不被拖慢）。
+	releaseSearchDeadline = 15 * time.Second
 	releaseTitleLimit     = 4
 	releaseTitleMaxRunes  = 512
 	// 与 animego 保持一致：单部作品被 Mikan 拆成多页时最多读前 4 页。

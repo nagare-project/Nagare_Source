@@ -1,10 +1,10 @@
 {
   "schema": "nagare-source-health/v1",
-  "generatedAt": "2026-12-03T12:29:49Z",
+  "generatedAt": "2026-12-21T03:21:29Z",
   "mode": "fixture",
   "summary": {
-    "total": 16,
-    "healthy": 5,
+    "total": 17,
+    "healthy": 6,
     "degraded": 9,
     "unavailable": 0,
     "interactiveRequired": 0,
@@ -40,7 +40,7 @@
       "tier": 3,
       "version": "1",
       "status": "healthy",
-      "durationMs": 2
+      "durationMs": 1
     },
     {
       "id": "akianime",
@@ -52,6 +52,15 @@
       "durationMs": 0,
       "category": "unsupported_rule",
       "message": "source has no self-test request"
+    },
+    {
+      "id": "anibt",
+      "name": "AniBT",
+      "kind": "bt",
+      "tier": 3,
+      "version": "1",
+      "status": "healthy",
+      "durationMs": 1
     },
     {
       "id": "baimao",
@@ -82,7 +91,7 @@
       "tier": 3,
       "version": "1",
       "status": "healthy",
-      "durationMs": 2
+      "durationMs": 0
     },
     {
       "id": "example-http",
@@ -124,7 +133,7 @@
       "tier": 3,
       "version": "1",
       "status": "healthy",
-      "durationMs": 1
+      "durationMs": 0
     },
     {
       "id": "gugu3",
@@ -144,7 +153,7 @@
       "tier": 3,
       "version": "1",
       "status": "healthy",
-      "durationMs": 2
+      "durationMs": 0
     },
     {
       "id": "moonci",

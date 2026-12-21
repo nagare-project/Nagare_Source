@@ -1,7 +1,7 @@
 defaults:
     subtitle_languages: []
 enabled: true
-homepage: https://mikanani.me
+homepage: https://mikanime.tv
 id: mikan
 kind: bt
 limits:
@@ -19,7 +19,7 @@ name: Mikan Project
 origin:
     ecosystem: community
     license: AGPL-3.0
-    upstream: https://mikanani.me
+    upstream: https://mikanime.tv
     version: "1"
 ranking:
     has_seeders: false
@@ -85,6 +85,10 @@ search:
         torrent_url:
             expression: ./enclosure/@url
             required: false
+            transforms:
+                - pattern: '^https?://mikanani\.me/'
+                  replacement: 'https://mikanime.tv/'
+                  type: replace
             type: xpath
     items:
         expression: /rss/channel/item
@@ -93,10 +97,11 @@ search:
         mikan: https://mikanani.me/0.1/
     request:
         allowed_hosts:
+            - mikanime.tv
             - mikanani.me
         method: GET
         timeout_ms: 20000
-        url: https://mikanani.me/RSS/Search?searchstr={{title}}
+        url: https://mikanime.tv/RSS/Search?searchstr={{title}}
     response: xml
 selftest:
     expect:
